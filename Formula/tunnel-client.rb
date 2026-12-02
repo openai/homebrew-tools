@@ -5,29 +5,29 @@
 class TunnelClient < Formula
   desc "Customer-run agent for Secure MCP Tunnel"
   homepage "https://github.com/openai/tunnel-client"
-  version "0.0.21"
+  version "0.0.22"
   license "Apache-2.0"
 
   on_macos do
     on_intel do
       url "https://persistent.oaistatic.com/tunnel-client/v#{version}/tunnel-client-v#{version}-darwin-amd64.zip"
-      sha256 "4aff53fb903374b83284657c39cf940e7cb9cfebfb7b2eb8c2e85da94c583770"
+      sha256 "22a3988cf5f6dd51d122a677fadc95b628256ae176be508919685ca134930b02"
     end
     on_arm do
       url "https://persistent.oaistatic.com/tunnel-client/v#{version}/tunnel-client-v#{version}-darwin-arm64.zip"
-      sha256 "353a535d2513f599f9fe7897606e89b3248611453b30203ebddfb6e62fd4f58b"
+      sha256 "85541db39120f94203903ee81dffc941d26b1d26b3106c4c0721f1e1d44f2d6a"
     end
   end
 
   on_linux do
     on_intel do
       url "https://persistent.oaistatic.com/tunnel-client/v#{version}/tunnel-client-v#{version}-linux-amd64.zip"
-      sha256 "9e91a539e3ae1c436d499f216a1d7514b3c86cc7779032f41b2a05821d74b03a"
+      sha256 "6705617905a007c3985e97833d809d451777ad6288d64d5fcbc08295db644f60"
     end
     on_arm do
       if Hardware::CPU.is_64_bit?
         url "https://persistent.oaistatic.com/tunnel-client/v#{version}/tunnel-client-v#{version}-linux-arm64.zip"
-        sha256 "78a5202e0737199208a0c3e8f7c123805634546b0a587b83303b973b7f56aca6"
+        sha256 "cc2a577822ff9496ceca7e4e1d414f6e217f4a3bbd3e2e0a10773b5656f21661"
       end
     end
   end
