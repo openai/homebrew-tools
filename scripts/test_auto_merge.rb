@@ -116,49 +116,75 @@ class AutoMergeTest < Minitest::Test
       assert_equal "${{ github.event.workflow_run.head_sha }}", step.fetch("env").fetch("VALIDATED_SHA")
     end
 
-    [0, 1, 8].each { |check_status| assert_merge_result(["SUCCESS"], check_status: check_status) }
+    [0, 1, 8].each { |check_status| assert_merge_result(["success"], check_status: check_status) }
   end
 
   def test_codeql_can_register_after_validation_and_finish_later
-    assert_merge_result([nil, "QUEUED", "IN_PROGRESS", "SKIPPED", "SUCCESS"])
+    assert_merge_result([nil, "queued", "in_progress", "skipped", "success"])
+  end
+
+  def test_unrelated_failure_does_not_block_trusted_codeql
+    assert_merge_result(["success"], extra_runs: [codeql_run("failure", app_id: 123)])
+  end
+
+  def test_only_the_expected_codeql_run_can_satisfy_the_gate
+    other_runs = [
+      codeql_run("success", app_id: 123),
+      codeql_run("success", app_id: nil),
+      codeql_run("success", head_sha: "b" * 40),
+      codeql_run("success").merge(name: "Other"),
+    ]
+    assert_merge_result([nil, "in_progress", "success"], extra_runs: other_runs)
   end
 
   def test_failed_or_cancelled_codeql_stops_without_merging
-    ["FAILURE", "CANCELLED", "TIMED_OUT"].each do |conclusion|
-      assert_merge_result([conclusion], checks_attempted: false)
+    %w[failure cancelled timed_out action_required startup_failure stale].each do |conclusion|
+      assert_merge_result([conclusion], extra_runs: [codeql_run("success", app_id: 123)], checks_attempted: false)
     end
   end
 
+  def test_trusted_codeql_failure_takes_precedence_across_pages
+    assert_merge_result(["success"], extra_runs: [codeql_run("failure")], checks_attempted: false)
+  end
+
   def test_changed_head_while_waiting_stops_without_merging
-    assert_merge_result([nil, "SUCCESS"], heads: ["a" * 40, "b" * 40], checks_attempted: false)
+    assert_merge_result([nil, "success"], heads: ["a" * 40, "b" * 40], checks_attempted: false)
   end
 
   def test_check_snapshot_api_error_stops_without_merging
-    assert_merge_result(["SUCCESS"], api_status: "1", checks_attempted: false)
+    assert_merge_result(["success"], api_status: "1", checks_attempted: false)
+  end
+
+  def test_check_runs_api_error_stops_without_merging
+    assert_merge_result(["success"], runs_status: "1", checks_attempted: false)
   end
 
   private
 
-  def assert_merge_result(codeql_states, check_status: 0, heads: nil, api_status: "0", checks_attempted: true)
+  def codeql_run(state, app_id: 57789, head_sha: "a" * 40)
+    pending = %w[queued in_progress].include?(state)
+    { name: "CodeQL", app: { id: app_id }, head_sha: head_sha,
+      status: pending ? state : "completed", conclusion: pending ? nil : state }
+  end
+
+  def assert_merge_result(codeql_states, check_status: 0, heads: nil, api_status: "0", runs_status: "0",
+                          extra_runs: [], checks_attempted: true)
     steps = WORKFLOW.fetch("jobs").fetch("automerge").fetch("steps")
     wait, _, merge = steps
     Dir.mktmpdir("homebrew-merge-test") do |directory|
       arguments = File.join(directory, "arguments.jsonl")
-      snapshots = File.join(directory, "snapshots.jsonl")
+      snapshots = File.join(directory, "snapshots.json")
       counter = File.join(directory, "counter")
+      File.write(counter, "0")
       rows = codeql_states.each_with_index.map do |state, index|
-        checks = @pr.fetch(:statusCheckRollup).dup
-        unless state.nil?
-          pending = ["QUEUED", "IN_PROGRESS"].include?(state)
-          checks << { __typename: "CheckRun", name: "CodeQL", status: pending ? state : "COMPLETED",
-                      conclusion: pending ? nil : state }
-        end
-        { headRefOid: heads ? heads[index] : "a" * 40, statusCheckRollup: checks }
+        pages = [{ check_runs: state ? [codeql_run(state)] : [] }]
+        pages.unshift(check_runs: extra_runs) unless extra_runs.empty?
+        { headRefOid: heads ? heads[index] : "a" * 40, pages: pages }
       end
-      File.write(snapshots, rows.map { |row| JSON.generate(row) }.join("\n"))
+      File.write(snapshots, JSON.generate(rows))
       env = { "PR_NUMBER" => "123", "REPO" => "example/tap", "VALIDATED_SHA" => "a" * 40,
               "MERGE_ARGUMENTS" => arguments, "CHECK_STATUS" => check_status.to_s, "GH_TOKEN" => "",
-              "SNAPSHOTS" => snapshots, "COUNTER" => counter, "API_STATUS" => api_status }
+              "SNAPSHOTS" => snapshots, "COUNTER" => counter, "API_STATUS" => api_status, "RUNS_STATUS" => runs_status }
       stub = <<~'BASH'
         record() {
           ruby -rjson -e 'File.open(ENV.fetch("MERGE_ARGUMENTS"), "a") { |f| f.puts(JSON.generate(ARGV)) }' -- "$@"
@@ -168,14 +194,13 @@ class AutoMergeTest < Minitest::Test
           case "$1 $2" in
             "pr view")
               if [ "$API_STATUS" != "0" ]; then return "$API_STATUS"; fi
-              ruby -e '
-                counter = ENV.fetch("COUNTER")
-                index = File.exist?(counter) ? File.read(counter).to_i : 0
-                rows = File.readlines(ENV.fetch("SNAPSHOTS"))
-                exit 95 if index >= rows.length
-                File.write(counter, index + 1)
-                print rows[index]
-              '
+              index=$(cat "$COUNTER")
+              echo "$((index + 1))" > "$COUNTER"
+              jq -er --argjson i "$index" '.[$i].headRefOid' "$SNAPSHOTS"
+              ;;
+            "api --paginate")
+              if [ "$RUNS_STATUS" != "0" ]; then return "$RUNS_STATUS"; fi
+              jq -ec --argjson i "$(cat "$COUNTER")" '.[$i - 1].pages' "$SNAPSHOTS"
               ;;
             "pr checks") return "$CHECK_STATUS" ;;
             "pr merge") return 0 ;;
@@ -188,8 +213,13 @@ class AutoMergeTest < Minitest::Test
       merge_expected = checks_attempted && check_status.zero?
       assert_equal merge_expected, status.success?, "#{stdout}\n#{stderr}"
       expected = []
+      checks_url = "repos/example/tap/commits/#{env.fetch("VALIDATED_SHA")}/check-runs" \
+                   "?check_name=CodeQL&app_id=57789&filter=latest&per_page=100"
       codeql_states.each_index do |index|
-        expected << ["pr", "view", "123", "--repo", "example/tap", "--json", "headRefOid,statusCheckRollup"]
+        expected << ["pr", "view", "123", "--repo", "example/tap", "--json", "headRefOid", "--jq", ".headRefOid"]
+        if api_status == "0" && rows[index][:headRefOid] == env.fetch("VALIDATED_SHA")
+          expected << ["api", "--paginate", "--slurp", checks_url]
+        end
         expected << ["sleep", "10"] if index < codeql_states.length - 1
       end
       if checks_attempted
