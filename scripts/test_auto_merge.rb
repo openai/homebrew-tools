@@ -23,6 +23,13 @@ class AutoMergeTest < Minitest::Test
     }
   end
 
+  def test_concurrency_is_scoped_to_the_head_repository_and_branch
+    concurrency = WORKFLOW.fetch("concurrency")
+    assert_equal "goreleaser-automerge-${{ github.event.workflow_run.head_repository.id }}-" \
+                 "${{ github.event.workflow_run.head_branch }}", concurrency.fetch("group")
+    assert_equal false, concurrency.fetch("cancel-in-progress")
+  end
+
   def test_unrelated_branches_skip_without_requesting_a_merge
     ["dependabot/github_actions/actions/checkout-7.0.1", "codex/security-guidance"].each do |branch|
       assert_result(:skip, branch: branch)

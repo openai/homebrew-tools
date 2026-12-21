@@ -10,7 +10,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: goreleaser-automerge-${{ github.event.workflow_run.head_branch }}
+  # Concurrency applies before verification, so keep same-named branches in forks separate.
+  group: goreleaser-automerge-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
