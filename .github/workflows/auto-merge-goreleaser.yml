@@ -127,17 +127,25 @@ jobs:
 
           # --watch only waits for checks already registered. CodeQL may not
           # exist yet, so poll for its successful completion at the validated head.
+          # Match the GitHub Advanced Security App required by main's CodeQL rule.
+          codeql_app_id=57789
+          checks_url="repos/${REPO}/commits/${VALIDATED_SHA}/check-runs"
+          checks_url+="?check_name=CodeQL&app_id=${codeql_app_id}&filter=latest&per_page=100"
           while true; do
-            data="$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json headRefOid,statusCheckRollup)"
-            echo "${data}" | jq -e --arg sha "${VALIDATED_SHA}" '.headRefOid == $sha' > /dev/null
-            codeql="$(echo "${data}" | jq -r '
-              [.statusCheckRollup[]? | select(.__typename == "CheckRun" and .name == "CodeQL")] |
-              if any(.[]; .status == "COMPLETED" and
-                (.conclusion | IN("FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE")))
+            head="$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json headRefOid --jq .headRefOid)"
+            if [ "${head}" != "${VALIDATED_SHA}" ]; then
+              echo "PR head changed after validation."
+              exit 1
+            fi
+            runs="$(gh api --paginate --slurp "${checks_url}")"
+            codeql="$(jq -er --argjson app "${codeql_app_id}" --arg sha "${VALIDATED_SHA}" '
+              [.[].check_runs[] | select(.app.id == $app and .name == "CodeQL" and .head_sha == $sha)] |
+              if any(.[]; .status == "completed" and
+                (.conclusion | IN("failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale")))
               then "failed"
-              elif any(.[]; .status == "COMPLETED" and .conclusion == "SUCCESS") then "success"
+              elif any(.[]; .status == "completed" and .conclusion == "success") then "success"
               else "pending" end
-            ')"
+            ' <<< "${runs}")"
             case "${codeql}" in
               success) break ;;
               failed) echo "Required CodeQL check failed."; exit 1 ;;
